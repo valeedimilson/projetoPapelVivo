@@ -1,13 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { AnimationCode, AnimationOut, MorphologyProfile, RenderMode } from '../../types/api';
+import type {
+  AnimationCode,
+  AnimationOut,
+  ArticulatedPartOut,
+  MorphologyProfile,
+  RenderMode,
+} from '../../types/api';
 import { CharacterAnimator, loadCharacterAsset } from './CharacterAnimator';
 
 interface Character3DViewerProps {
   renderMode: RenderMode;
   glbUrl: string | null;
   segmentedTextureUrl: string;
+  articulatedParts?: ArticulatedPartOut[];
   paperReferenceUrl: string;
   morphologyProfile: MorphologyProfile;
   animations: AnimationOut[];
@@ -19,6 +26,7 @@ export const Character3DViewer: React.FC<Character3DViewerProps> = ({
   renderMode,
   glbUrl,
   segmentedTextureUrl,
+  articulatedParts,
   paperReferenceUrl,
   morphologyProfile,
   animations,
@@ -109,6 +117,7 @@ export const Character3DViewer: React.FC<Character3DViewerProps> = ({
       renderMode,
       glbUrl,
       segmentedTextureUrl,
+      articulatedParts,
     })
       .then((asset) => {
         if (disposed) return;
@@ -157,7 +166,7 @@ export const Character3DViewer: React.FC<Character3DViewerProps> = ({
       controls.dispose();
       renderer.dispose();
     };
-  }, [renderMode, glbUrl, segmentedTextureUrl, paperReferenceUrl, morphologyProfile]);
+  }, [renderMode, glbUrl, segmentedTextureUrl, paperReferenceUrl, morphologyProfile, articulatedParts]);
 
   useEffect(() => {
     if (animatorRef.current && animatorRef.current.getCurrentAnimation() !== selectedAnimation) {

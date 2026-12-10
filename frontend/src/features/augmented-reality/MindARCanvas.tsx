@@ -62,6 +62,7 @@ export const MindARCanvas: React.FC<MindARCanvasProps> = ({
           renderMode: targetData.render_mode,
           glbUrl: targetData.glb_url,
           segmentedTextureUrl: targetData.segmented_texture_url || targetData.reference_image_url,
+          articulatedParts: targetData.articulated_parts,
           targetHeight: 0.95,
         });
 

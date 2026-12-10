@@ -1,6 +1,24 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { AnimationCode, AnimationOut, MorphologyProfile, RenderMode } from '../../types/api';
+import type {
+  AnimationCode,
+  AnimationOut,
+  ArticulatedPartOut,
+  MorphologyProfile,
+  RenderMode,
+} from '../../types/api';
+import { buildSolidExtrudedCutoutMesh } from './extrudeCutoutMesh';
+
+export interface ArticulatedJointHandle {
+  partId: string;
+  semanticLabel: string;
+  side: string | null;
+  pivotGroup: THREE.Group;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  index: number;
+}
 
 export interface LoadedCharacterAsset {
   rootGroup: THREE.Group;
@@ -8,62 +26,118 @@ export interface LoadedCharacterAsset {
   portalRing: THREE.Mesh;
   mixer: THREE.AnimationMixer | null;
   clipsByName: Map<string, THREE.AnimationClip>;
+  articulatedJoints: ArticulatedJointHandle[];
 }
 
 /**
- * Constrói uma representação 2.5D em camadas de relevo a partir da textura recortada original
- * do aluno quando o modo fallback 2.5D está ativo ou antes da importação de um GLB externo.
- * Preserva 100% os traços e cores do desenho feito à mão.
+ * Constrói uma marionete 2.5D em camadas de relevo:
+ * - Quando `articulatedParts` com `cutout_url` estão disponíveis (Fase 2), monta cada
+ *   parte anatômica ou não-humana (`head`, `body`, `left_arm`, `right_arm`, `left_leg`,
+ *   `right_leg`, `wings`, `tail`, `tentacles`, `eyes`, `custom_structure`) em seu próprio
+ *   `THREE.Group` posicionado exatamente no pivô da junta (`pivot_norm`), permitindo
+ *   animação articulada independente sem perder 1 único traço do desenho original!
+ * - Caso não haja sub-partes recortadas, utiliza a silhueta completa em relevo multicamada.
  */
-export async function build25DPuppetAsset(textureUrl: string): Promise<THREE.Group> {
+export async function build25DPuppetAsset(
+  textureUrl: string,
+  articulatedParts?: ArticulatedPartOut[],
+  targetHeight = 0.9
+): Promise<{ group: THREE.Group; joints: ArticulatedJointHandle[] }> {
   const loader = new THREE.TextureLoader();
   loader.setCrossOrigin('anonymous');
+
+  const usableParts = (articulatedParts || []).filter((p) => Boolean(p.cutout_url));
+
+  if (usableParts.length >= 2) {
+    const loadedTextures = await Promise.all(
+      usableParts.map(async (part) => {
+        const tex = await loader.loadAsync(part.cutout_url!);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return { part, tex };
+      })
+    );
+
+    const firstImg = loadedTextures[0].tex.image as { width?: number; height?: number } | undefined;
+    const aspect = firstImg && firstImg.width && firstImg.height ? firstImg.width / firstImg.height : 0.8;
+    const height = targetHeight;
+    const width = Math.max(0.45, Math.min(1.25, height * aspect));
+
+    const puppetGroup = new THREE.Group();
+    const joints: ArticulatedJointHandle[] = [];
+
+    loadedTextures.forEach(({ part, tex }, idx) => {
+      const px = part.pivot_norm?.[0] ?? 0.5;
+      const py = part.pivot_norm?.[1] ?? 0.5;
+
+      // Coordenadas do pivô no espaço do personagem em pé sobre y = 0.
+      // Mantemos Z praticamente no mesmo plano (sub-milimétrico 0.0008 apenas para evitar z-fighting na junta)
+      // para que na visão lateral o personagem seja um único corpo sólido contínuo!
+      const jointX = (px - 0.5) * width;
+      const jointY = (1.0 - py) * height;
+      const jointZ = (part.z_layer ?? 0) * 0.0008;
+
+      const pivotGroup = new THREE.Group();
+      pivotGroup.name = `part_${part.part_id}`;
+      pivotGroup.position.set(jointX, jointY, jointZ);
+
+      const solidPartMesh = buildSolidExtrudedCutoutMesh(tex, {
+        width,
+        height,
+        pivotOffsetX: -jointX,
+        pivotOffsetY: -jointY,
+        depth: 0.022,
+      });
+
+      if (solidPartMesh) {
+        pivotGroup.add(solidPartMesh);
+      }
+
+      puppetGroup.add(pivotGroup);
+      joints.push({
+        partId: part.part_id,
+        semanticLabel: part.semantic_label,
+        side: part.side ?? null,
+        pivotGroup,
+        baseX: jointX,
+        baseY: jointY,
+        baseZ: jointZ,
+        index: idx,
+      });
+    });
+
+    return { group: puppetGroup, joints };
+  }
+
+  // Fallback de silhueta única como volume 3D extrudado fechado (sem planos triplicados)
   const texture = await loader.loadAsync(textureUrl);
   texture.colorSpace = THREE.SRGBColorSpace;
 
   const img = texture.image as { width?: number; height?: number } | undefined;
   const aspect = img && img.width && img.height ? img.width / img.height : 0.8;
-  const height = 0.9;
+  const height = targetHeight;
   const width = Math.max(0.45, Math.min(1.2, height * aspect));
 
   const puppetGroup = new THREE.Group();
-  const layers = 5;
-  const totalDepth = 0.055;
+  const solidSilhouette = buildSolidExtrudedCutoutMesh(texture, {
+    width,
+    height,
+    pivotOffsetX: 0,
+    pivotOffsetY: 0,
+    depth: 0.026,
+  });
 
-  for (let i = 0; i < layers; i++) {
-    const zOffset = -totalDepth / 2 + (i / (layers - 1)) * totalDepth;
-    const isOuter = i === 0 || i === layers - 1;
-    const geo = new THREE.PlaneGeometry(width, height, 12, 16);
-    // Move o pivô da geometria para a base (pés do personagem em y = 0)
-    geo.translate(0, height / 2, 0);
-
-    const mat = new THREE.MeshStandardMaterial({
-      map: texture,
-      transparent: true,
-      alphaTest: 0.15,
-      side: THREE.DoubleSide,
-      roughness: 0.72,
-      metalness: 0.04,
-      color: isOuter ? 0xffffff : 0xe2e8f0,
-    });
-
-    const slice = new THREE.Mesh(geo, mat);
-    slice.position.z = zOffset;
-    slice.castShadow = true;
-    puppetGroup.add(slice);
+  if (solidSilhouette) {
+    puppetGroup.add(solidSilhouette);
   }
 
-  return puppetGroup;
+  return { group: puppetGroup, joints: [] };
 }
 
-/**
- * Carrega o ativo 3D (.glb) ou constrói o fallback híbrido 2.5D, normalizando a escala
- * e centralizando o pivô na base (y = 0) para pousar exatamente sobre a folha.
- */
 export async function loadCharacterAsset(params: {
   renderMode: RenderMode;
   glbUrl: string | null;
   segmentedTextureUrl: string;
+  articulatedParts?: ArticulatedPartOut[];
   targetHeight?: number;
 }): Promise<LoadedCharacterAsset> {
   const targetHeight = params.targetHeight ?? 0.88;
@@ -71,8 +145,8 @@ export async function loadCharacterAsset(params: {
   const actorGroup = new THREE.Group();
   let mixer: THREE.AnimationMixer | null = null;
   const clipsByName = new Map<string, THREE.AnimationClip>();
+  let articulatedJoints: ArticulatedJointHandle[] = [];
 
-  // Anel luminoso sutil na superfície da folha durante o efeito de salto ("portal de saída do papel")
   const ringGeo = new THREE.RingGeometry(0.18, 0.34, 36);
   ringGeo.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
@@ -99,7 +173,6 @@ export async function loadCharacterAsset(params: {
       }
     });
 
-    // Normaliza escala e posiciona a base do modelo exatamente em y = 0
     const box = new THREE.Box3().setFromObject(modelScene);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -126,25 +199,19 @@ export async function loadCharacterAsset(params: {
       }
     }
   } else {
-    const puppet = await build25DPuppetAsset(params.segmentedTextureUrl);
-    actorGroup.add(puppet);
+    const built = await build25DPuppetAsset(
+      params.segmentedTextureUrl,
+      params.articulatedParts,
+      targetHeight
+    );
+    actorGroup.add(built.group);
+    articulatedJoints = built.joints;
   }
 
   rootGroup.add(actorGroup);
-  return { rootGroup, actorGroup, portalRing, mixer, clipsByName };
+  return { rootGroup, actorGroup, portalRing, mixer, clipsByName, articulatedJoints };
 }
 
-/**
- * Controlador de animações Three.js que orquestra:
- * - A sequência especial de saída do papel (`jump_out`) em 5 fases:
- *   1) Aparição achatada sobre o desenho
- *   2) Pequena preparação/antecipação
- *   3) Salto parabólico para fora do plano da folha
- *   4) Aterrissagem amortecida próxima ao papel
- *   5) Transição automática para o estado `idle`
- * - Animações embutidas (`THREE.AnimationMixer`) combinadas com transformações procedurais
- *   adaptadas ao perfil morfológico (`humanoid`, `quadruped`, `winged`, `tentacle`, `floating`, `2.5d_puppet`).
- */
 export class CharacterAnimator {
   private asset: LoadedCharacterAsset;
   private morphology: MorphologyProfile;
@@ -171,18 +238,25 @@ export class CharacterAnimator {
     return this.currentCode;
   }
 
+  private resetJoints(): void {
+    for (const j of this.asset.articulatedJoints) {
+      j.pivotGroup.position.set(j.baseX, j.baseY, j.baseZ);
+      j.pivotGroup.rotation.set(0, 0, 0);
+      j.pivotGroup.scale.set(1, 1, 1);
+    }
+  }
+
   public play(code: AnimationCode): void {
     this.currentCode = code;
     this.elapsedInState = 0;
 
-    // Reseta transformações procedurais base antes da nova animação
     const actor = this.asset.actorGroup;
     actor.position.set(0, 0, 0);
     actor.rotation.set(0, 0, 0);
     actor.scale.set(1, 1, 1);
     (this.asset.portalRing.material as THREE.MeshBasicMaterial).opacity = 0;
+    this.resetJoints();
 
-    // Aciona clip embutido do esqueleto glTF caso exista vínculo
     if (this.asset.mixer) {
       const animMeta = this.availableAnimations.find((a) => a.code === code);
       const desiredClipName = animMeta?.clip_name;
@@ -211,6 +285,117 @@ export class CharacterAnimator {
     this.onStateChange?.(code);
   }
 
+  /**
+   * Articula individualmente cada parte recortada (cabeça, braços, pernas, asas,
+   * tentáculos, cauda, olhos) em torno do seu pivô anatômico durante a animação ativa.
+   */
+  private updateArticulatedJoints(t: number): void {
+    if (this.asset.articulatedJoints.length === 0) return;
+
+    for (const joint of this.asset.articulatedJoints) {
+      const g = joint.pivotGroup;
+      const sideSign = joint.side === 'left' ? -1 : 1;
+
+      // Piscar natural periódico para zonas de olhos
+      if (joint.semanticLabel === 'eyes') {
+        const blinkCycle = t % 3.4;
+        const blink = blinkCycle > 3.22 ? 0.18 : 1.0;
+        g.scale.set(1, blink, 1);
+        continue;
+      }
+
+      switch (this.currentCode) {
+        case 'idle': {
+          if (joint.semanticLabel === 'head') {
+            g.rotation.z = Math.sin(t * 2.0) * 0.055;
+          } else if (joint.semanticLabel === 'left_arm' || joint.semanticLabel === 'right_arm') {
+            g.rotation.z = sideSign * (0.04 + Math.sin(t * 2.2) * 0.05);
+          } else if (joint.semanticLabel === 'wings') {
+            g.rotation.y = sideSign * Math.sin(t * 4.5) * 0.24;
+            g.rotation.z = sideSign * Math.sin(t * 4.5) * 0.12;
+          } else if (joint.semanticLabel === 'tentacles') {
+            g.rotation.z = Math.sin(t * 3.0 + joint.index * 1.1) * 0.16;
+          } else if (joint.semanticLabel === 'tail') {
+            g.rotation.z = Math.sin(t * 3.8) * 0.18;
+          }
+          break;
+        }
+
+        case 'wave': {
+          if (joint.semanticLabel === 'right_arm') {
+            g.rotation.z = 0.42 + Math.sin(t * 9.0) * 0.38;
+          } else if (joint.semanticLabel === 'left_arm') {
+            g.rotation.z = -0.08 + Math.sin(t * 3.0) * 0.06;
+          } else if (joint.semanticLabel === 'head') {
+            g.rotation.z = -0.10 + Math.sin(t * 4.5) * 0.08;
+          } else if (joint.semanticLabel === 'wings') {
+            g.rotation.z = sideSign * (0.18 + Math.sin(t * 8.0) * 0.25);
+          } else if (joint.semanticLabel === 'tentacles') {
+            g.rotation.z = Math.sin(t * 6.5 + joint.index * 0.8) * 0.28;
+          }
+          break;
+        }
+
+        case 'walk': {
+          const cycle = t * 6.0;
+          if (joint.semanticLabel === 'left_leg') {
+            g.rotation.z = Math.sin(cycle) * 0.28;
+          } else if (joint.semanticLabel === 'right_leg') {
+            g.rotation.z = -Math.sin(cycle) * 0.28;
+          } else if (joint.semanticLabel === 'left_arm') {
+            g.rotation.z = -Math.sin(cycle) * 0.22;
+          } else if (joint.semanticLabel === 'right_arm') {
+            g.rotation.z = Math.sin(cycle) * 0.22;
+          } else if (joint.semanticLabel === 'head') {
+            g.rotation.z = Math.sin(cycle * 0.5) * 0.06;
+          } else if (joint.semanticLabel === 'tail') {
+            g.rotation.z = Math.sin(cycle * 1.5) * 0.22;
+          } else if (joint.semanticLabel === 'tentacles') {
+            g.rotation.z = Math.sin(cycle + joint.index * 1.2) * 0.26;
+          }
+          break;
+        }
+
+        case 'dance': {
+          const beat = t * 6.2;
+          if (joint.semanticLabel === 'head') {
+            g.rotation.z = Math.sin(beat) * 0.16;
+          } else if (joint.semanticLabel === 'left_arm' || joint.semanticLabel === 'right_arm') {
+            g.rotation.z = sideSign * (0.32 + Math.sin(beat + sideSign) * 0.34);
+          } else if (joint.semanticLabel === 'left_leg' || joint.semanticLabel === 'right_leg') {
+            g.rotation.z = sideSign * Math.max(0, Math.sin(beat * 0.5 + sideSign)) * 0.24;
+          } else if (joint.semanticLabel === 'wings') {
+            g.rotation.y = sideSign * Math.sin(beat * 1.5) * 0.35;
+          } else if (joint.semanticLabel === 'tentacles') {
+            g.rotation.z = Math.sin(beat + joint.index * 0.9) * 0.32;
+          } else if (joint.semanticLabel === 'tail') {
+            g.rotation.z = Math.cos(beat) * 0.30;
+          }
+          break;
+        }
+
+        case 'jump_out': {
+          // Abre braços/asas durante o salto parabólico para fora da folha
+          const inAir = t >= 0.65 && t < 1.65 ? Math.sin(((t - 0.65) / 1.0) * Math.PI) : 0;
+          if (joint.semanticLabel === 'left_arm' || joint.semanticLabel === 'right_arm') {
+            g.rotation.z = sideSign * inAir * 0.52;
+          } else if (joint.semanticLabel === 'wings') {
+            g.rotation.y = sideSign * Math.sin(t * 12.0) * 0.38 * inAir;
+          } else if (joint.semanticLabel === 'left_leg' || joint.semanticLabel === 'right_leg') {
+            g.rotation.z = -sideSign * inAir * 0.18;
+          } else if (joint.semanticLabel === 'tentacles') {
+            g.rotation.z = Math.sin(t * 8.0 + joint.index) * 0.25 * inAir;
+          }
+          break;
+        }
+
+        default:
+          this.resetJoints();
+          break;
+      }
+    }
+  }
+
   public update(deltaSeconds: number): void {
     const dt = Math.min(deltaSeconds, 0.1);
     this.elapsedInState += dt;
@@ -225,24 +410,19 @@ export class CharacterAnimator {
 
     switch (this.currentCode) {
       case 'jump_out': {
-        // Fase 1 (0.00s - 0.35s): Surge colado ao plano da folha
         if (t < 0.35) {
           const p = t / 0.35;
           actor.position.set(0, 0, 0);
           actor.scale.set(0.85 + 0.15 * p, 0.06 + 0.25 * p, 0.85 + 0.15 * p);
           ringMat.opacity = 0.75 * p;
           this.asset.portalRing.scale.setScalar(0.7 + 0.4 * p);
-        }
-        // Fase 2 (0.35s - 0.65s): Pequena preparação (squash de impulso na folha)
-        else if (t < 0.65) {
+        } else if (t < 0.65) {
           const p = (t - 0.35) / 0.3;
           actor.position.set(0, 0, 0);
           actor.scale.set(1.12 - 0.05 * p, 0.31 + 0.35 * p, 1.12);
           actor.rotation.x = 0.15 * Math.sin(p * Math.PI);
           ringMat.opacity = 0.8;
-        }
-        // Fase 3 (0.65s - 1.65s): Salto parabólico saindo do papel para frente (+Z e +Y)
-        else if (t < 1.65) {
+        } else if (t < 1.65) {
           const p = (t - 0.65) / 1.0;
           const arcY = Math.sin(p * Math.PI) * 0.68;
           const forwardZ = 0.18 * p;
@@ -252,19 +432,16 @@ export class CharacterAnimator {
           actor.rotation.y = Math.sin(p * Math.PI) * 0.22;
           ringMat.opacity = Math.max(0, 0.8 * (1 - p));
           this.asset.portalRing.scale.setScalar(1.1 + 0.7 * p);
-        }
-        // Fase 4 (1.65s - 2.20s): Aterrissagem amortecida em posição virtual próxima ao papel
-        else if (t < 2.2) {
+        } else if (t < 2.2) {
           const p = (t - 1.65) / 0.55;
           const squash = Math.sin(p * Math.PI) * 0.14;
           actor.position.set(0, 0, 0.18);
           actor.scale.set(1 + squash, 1 - squash, 1 + squash);
           actor.rotation.set(0, 0, 0);
           ringMat.opacity = 0;
-        }
-        // Fase 5 (>= 2.20s): Entra automaticamente no estado de espera (idle)
-        else {
+        } else {
           this.play('idle');
+          return;
         }
         break;
       }
@@ -282,6 +459,7 @@ export class CharacterAnimator {
           ringMat.opacity = Math.max(0, 0.5 * (1 - (t - 1.1) / 0.7));
         } else {
           this.play('idle');
+          return;
         }
         break;
       }
@@ -292,14 +470,14 @@ export class CharacterAnimator {
           actor.rotation.z = Math.sin(t * 1.4) * 0.05;
         } else if (this.morphology === 'winged') {
           actor.position.y = 0.04 + Math.abs(Math.sin(t * 3.2)) * 0.05;
-          actor.scale.x = 1 + Math.sin(t * 6.4) * 0.04;
+          actor.scale.x = 1 + Math.sin(t * 6.4) * 0.025;
         } else if (this.morphology === 'tentacle') {
-          actor.rotation.z = Math.sin(t * 2.0) * 0.07;
-          actor.scale.y = 1 + Math.sin(t * 2.5) * 0.035;
+          actor.rotation.z = Math.sin(t * 2.0) * 0.05;
+          actor.scale.y = 1 + Math.sin(t * 2.5) * 0.03;
         } else {
-          actor.scale.y = 1 + Math.sin(t * 2.6) * 0.025;
-          actor.scale.x = 1 - Math.sin(t * 2.6) * 0.012;
-          actor.rotation.y = Math.sin(t * 1.1) * 0.06;
+          actor.scale.y = 1 + Math.sin(t * 2.6) * 0.022;
+          actor.scale.x = 1 - Math.sin(t * 2.6) * 0.01;
+          actor.rotation.y = Math.sin(t * 1.1) * 0.05;
         }
         break;
       }
@@ -315,21 +493,21 @@ export class CharacterAnimator {
         const dz = nextZ - actor.position.z;
         actor.position.x = nextX;
         actor.position.z = nextZ;
-        actor.position.y = Math.abs(Math.sin(t * speed * 2)) * 0.055;
+        actor.position.y = Math.abs(Math.sin(t * speed * 2)) * 0.05;
         if (Math.abs(dx) + Math.abs(dz) > 0.0001) {
-          actor.rotation.y = Math.atan2(dx, dz) * 0.35;
+          actor.rotation.y = Math.atan2(dx, dz) * 0.32;
         }
-        actor.rotation.z = Math.sin(t * speed * 2) * 0.06;
+        actor.rotation.z = Math.sin(t * speed * 2) * 0.04;
         break;
       }
 
       case 'dance': {
         const beat = t * 5.2;
-        actor.position.y = Math.abs(Math.sin(beat)) * 0.14;
-        actor.position.x = Math.sin(beat * 0.5) * 0.12;
-        actor.rotation.y = Math.sin(beat * 0.5) * 0.45;
-        actor.rotation.z = Math.cos(beat) * 0.11;
-        const pulse = Math.sin(beat * 2) * 0.05;
+        actor.position.y = Math.abs(Math.sin(beat)) * 0.13;
+        actor.position.x = Math.sin(beat * 0.5) * 0.11;
+        actor.rotation.y = Math.sin(beat * 0.5) * 0.38;
+        actor.rotation.z = Math.cos(beat) * 0.08;
+        const pulse = Math.sin(beat * 2) * 0.04;
         actor.scale.set(1 + pulse, 1 - pulse * 0.7, 1 + pulse);
         break;
       }
@@ -344,12 +522,13 @@ export class CharacterAnimator {
       }
 
       case 'wave': {
-        actor.rotation.z = Math.sin(t * 7.5) * 0.13;
-        actor.rotation.y = Math.sin(t * 2.5) * 0.18;
-        actor.position.y = Math.abs(Math.sin(t * 3.75)) * 0.04;
-        actor.scale.y = 1 + Math.sin(t * 7.5) * 0.03;
+        actor.rotation.z = Math.sin(t * 4.5) * 0.05;
+        actor.rotation.y = Math.sin(t * 2.5) * 0.14;
+        actor.position.y = Math.abs(Math.sin(t * 3.75)) * 0.03;
         break;
       }
     }
+
+    this.updateArticulatedJoints(t);
   }
 }

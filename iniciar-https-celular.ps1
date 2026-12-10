@@ -41,7 +41,14 @@ $BackendProc = Start-Process -FilePath $UvicornExe `
     -PassThru
 
 try {
-    Start-Sleep -Seconds 2
+    for ($i = 0; $i -lt 15; $i++) {
+        try {
+            $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/health" -TimeoutSec 2
+            if ($resp.status -eq "healthy") { break }
+        } catch {
+            Start-Sleep -Seconds 1
+        }
+    }
     Write-Host "[2/2] Iniciando Servidor HTTPS PWA na porta 5173 (Ctrl+C para encerrar ambos)..." -ForegroundColor Cyan
     npm run dev --prefix frontend
 } finally {

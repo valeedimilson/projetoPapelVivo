@@ -4,6 +4,7 @@ import type {
   AdminSummaryOut,
   AnimationOut,
   ApiUsageOut,
+  ArticulatedPartSpec,
   CharacterOut,
   DrawingOut,
   DrawingUploadResponse,
@@ -120,6 +121,27 @@ export const apiClient = {
 
   async deleteDrawing(drawingId: string): Promise<void> {
     return requestJson(`/drawings/${drawingId}`, { method: 'DELETE' });
+  },
+
+  async reprocessDrawing(
+    drawingId: string,
+    payload: {
+      perspective_corners_norm?: number[][];
+      bg_sensitivity?: number;
+      morphology_profile?: MorphologyProfile;
+      articulated_parts?: ArticulatedPartSpec[];
+    }
+  ): Promise<DrawingOut> {
+    return requestJson(`/drawings/${drawingId}/reprocess`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async activate25DFallback(characterId: string): Promise<CharacterOut> {
+    return requestJson(`/characters/${characterId}/activate-25d-fallback`, {
+      method: 'POST',
+    });
   },
 
   async listCharacters(params?: { showcaseOnly?: boolean; ids?: string[] }): Promise<CharacterOut[]> {

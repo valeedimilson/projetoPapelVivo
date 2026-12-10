@@ -9,6 +9,7 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
   Upload,
@@ -25,6 +26,7 @@ import type {
   RenderMode,
 } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { SegmentationStudioModal } from '../features/drawings/SegmentationStudioModal';
 import { compileAndUploadMindARTarget } from '../features/augmented-reality/mindarCompiler';
 
 type AdminTab = 'characters' | 'projects' | 'jobs' | 'providers';
@@ -45,6 +47,7 @@ export const AdminPage: React.FC = () => {
   const [apiUsage, setApiUsage] = useState<ApiUsageOut[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogOut[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [studioChar, setStudioChar] = useState<CharacterOut | null>(null);
 
   // Novo projeto
   const [projName, setProjName] = useState('');
@@ -407,12 +410,23 @@ export const AdminPage: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', gap: '0.6rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
                         <a
-                          href={char.drawing.segmented_url || char.drawing.original_url}
-                          download={`${char.name}_recorte.png`}
+                          href={
+                            char.drawing.ready_for_3d_url ||
+                            char.drawing.segmented_url ||
+                            char.drawing.original_url
+                          }
+                          download={`${char.name}_1024_3d_ready.png`}
                           className="btn btn-secondary btn-sm"
                         >
-                          <Download size={14} /> Baixar PNG Recortado
+                          <Download size={14} /> Baixar PNG 1024×1024 (3D-Ready)
                         </a>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setStudioChar(char)}
+                        >
+                          <Sliders size={14} /> Estúdio de Perspectiva & Partes ({char.drawing.articulated_parts.length})
+                        </button>
                         <Link to={`/personagens/${char.id}`} className="btn btn-secondary btn-sm">
                           <ExternalLink size={14} /> Abrir Visualizador 3D
                         </Link>
@@ -751,6 +765,14 @@ export const AdminPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {studioChar && (
+        <SegmentationStudioModal
+          character={studioChar}
+          onUpdated={loadAdminDashboard}
+          onClose={() => setStudioChar(null)}
+        />
       )}
     </div>
   );

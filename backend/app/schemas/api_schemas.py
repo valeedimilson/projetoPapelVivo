@@ -54,6 +54,27 @@ class ProjectOut(BaseModel):
     updated_at: datetime
 
 
+class ArticulatedPartSpec(BaseModel):
+    part_id: str = Field(..., min_length=1, max_length=64)
+    semantic_label: str = Field(..., min_length=1, max_length=64)
+    display_name: Optional[str] = None
+    side: Optional[str] = None
+    bbox_norm: List[float] = Field(..., min_length=4, max_length=4)
+    pivot_norm: List[float] = Field(..., min_length=2, max_length=2)
+    z_layer: int = 0
+
+
+class ArticulatedPartOut(ArticulatedPartSpec):
+    cutout_url: Optional[str] = None
+
+
+class DrawingReprocessRequest(BaseModel):
+    perspective_corners_norm: Optional[List[List[float]]] = None
+    bg_sensitivity: float = Field(default=24.0, ge=5.0, le=90.0)
+    morphology_profile: Optional[str] = None
+    articulated_parts: Optional[List[ArticulatedPartSpec]] = None
+
+
 class DrawingOut(BaseModel):
     id: str
     project_id: Optional[str]
@@ -69,7 +90,10 @@ class DrawingOut(BaseModel):
     original_url: str
     corrected_url: Optional[str]
     segmented_url: Optional[str]
+    mask_url: Optional[str] = None
     preview_url: Optional[str]
+    ready_for_3d_url: Optional[str] = None
+    articulated_parts: List[ArticulatedPartOut] = Field(default_factory=list)
     segmentation_metadata: Dict[str, Any]
     expires_at: Optional[datetime]
     created_at: datetime
@@ -162,6 +186,7 @@ class ARTargetOut(BaseModel):
     morphology_profile: str
     glb_url: Optional[str]
     segmented_texture_url: Optional[str]
+    articulated_parts: List[ArticulatedPartOut] = Field(default_factory=list)
     animations: List[AnimationOut]
     generated_at: Optional[datetime]
 

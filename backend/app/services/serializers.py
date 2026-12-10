@@ -1,10 +1,42 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from app.models.entities import Character, CharacterAnimation, CharacterModel3D, Drawing, ProcessingJob
-from app.schemas.api_schemas import AnimationOut, CharacterOut, DrawingOut, Model3DOut, ProcessingJobOut
+from app.schemas.api_schemas import (
+    AnimationOut,
+    ArticulatedPartOut,
+    CharacterOut,
+    DrawingOut,
+    Model3DOut,
+    ProcessingJobOut,
+)
 from app.services.storage import get_storage
+
+
+def serialize_articulated_parts(drawing: Drawing) -> List[ArticulatedPartOut]:
+    storage = get_storage()
+    meta = drawing.segmentation_metadata or {}
+    raw_parts = meta.get("articulated_parts") or []
+    out: List[ArticulatedPartOut] = []
+    for item in raw_parts:
+        if not isinstance(item, dict):
+            continue
+        storage_key = item.get("storage_key")
+        cutout_url = storage.get_temporary_url(storage_key) if storage_key else None
+        out.append(
+            ArticulatedPartOut(
+                part_id=str(item.get("part_id", "part")),
+                semantic_label=str(item.get("semantic_label", "body")),
+                display_name=item.get("display_name"),
+                side=item.get("side"),
+                bbox_norm=list(item.get("bbox_norm") or [0.0, 0.0, 1.0, 1.0]),
+                pivot_norm=list(item.get("pivot_norm") or [0.5, 0.5]),
+                z_layer=int(item.get("z_layer", 0)),
+                cutout_url=cutout_url,
+            )
+        )
+    return out
 
 
 def serialize_drawing(drawing: Drawing) -> DrawingOut:
@@ -15,6 +47,8 @@ def serialize_drawing(drawing: Drawing) -> DrawingOut:
         latest_job_id = sorted_jobs[0].id
 
     character_id: Optional[str] = drawing.characters[0].id if drawing.characters else None
+    meta = drawing.segmentation_metadata or {}
+    ready_3d_key = meta.get("ready_for_3d_storage_key")
 
     return DrawingOut(
         id=drawing.id,
@@ -35,8 +69,11 @@ def serialize_drawing(drawing: Drawing) -> DrawingOut:
         segmented_url=(
             storage.get_temporary_url(drawing.segmented_storage_key) if drawing.segmented_storage_key else None
         ),
+        mask_url=storage.get_temporary_url(drawing.mask_storage_key) if drawing.mask_storage_key else None,
         preview_url=storage.get_temporary_url(drawing.preview_storage_key) if drawing.preview_storage_key else None,
-        segmentation_metadata=drawing.segmentation_metadata or {},
+        ready_for_3d_url=storage.get_temporary_url(ready_3d_key) if ready_3d_key else None,
+        articulated_parts=serialize_articulated_parts(drawing),
+        segmentation_metadata=meta,
         expires_at=drawing.expires_at,
         created_at=drawing.created_at,
         latest_job_id=latest_job_id,

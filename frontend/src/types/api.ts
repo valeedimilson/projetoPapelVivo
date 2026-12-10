@@ -28,6 +28,20 @@ export type AnimationCode =
   | 'spin'
   | 'wave';
 
+export interface ArticulatedPartSpec {
+  part_id: string;
+  semantic_label: string;
+  display_name?: string | null;
+  side?: string | null;
+  bbox_norm: [number, number, number, number] | number[];
+  pivot_norm: [number, number] | number[];
+  z_layer: number;
+}
+
+export interface ArticulatedPartOut extends ArticulatedPartSpec {
+  cutout_url: string | null;
+}
+
 export interface DrawingOut {
   id: string;
   project_id: string | null;
@@ -43,7 +57,10 @@ export interface DrawingOut {
   original_url: string;
   corrected_url: string | null;
   segmented_url: string | null;
+  mask_url?: string | null;
   preview_url: string | null;
+  ready_for_3d_url?: string | null;
+  articulated_parts: ArticulatedPartOut[];
   segmentation_metadata: Record<string, unknown>;
   expires_at: string | null;
   created_at: string;
@@ -61,6 +78,17 @@ export interface EmbeddedAnimationInfo {
   name: string;
   channels: number;
   duration_seconds: number;
+}
+
+export interface VisualPreservationReport {
+  score: number;
+  drawing_aspect_ratio?: number;
+  model_aspect_ratio?: number;
+  aspect_ratio_match: number;
+  has_preserved_textures: boolean;
+  recommend_2_5d_fallback: boolean;
+  verdict: string;
+  explanation: string;
 }
 
 export interface GLBValidationReport {
@@ -85,6 +113,7 @@ export interface GLBValidationReport {
   recommended_ar_scale?: number;
   mobile_performance_tier?: string;
   viewer_compatible?: boolean;
+  visual_preservation?: VisualPreservationReport;
   warnings?: string[];
   error?: string;
 }
@@ -146,6 +175,7 @@ export interface ARTargetOut {
   morphology_profile: MorphologyProfile;
   glb_url: string | null;
   segmented_texture_url: string | null;
+  articulated_parts: ArticulatedPartOut[];
   animations: AnimationOut[];
   generated_at: string | null;
 }

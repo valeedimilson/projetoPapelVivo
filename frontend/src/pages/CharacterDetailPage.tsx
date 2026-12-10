@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Camera, CheckCircle2, Cpu, Play, Printer, Sparkles } from 'lucide-react';
+import { Camera, CheckCircle2, Cpu, Layers, Play, Printer, Sliders, Sparkles } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import type { AnimationCode, CharacterOut } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { Character3DViewer } from '../features/characters/Character3DViewer';
+import { SegmentationStudioModal } from '../features/drawings/SegmentationStudioModal';
 import { compileAndUploadMindARTarget } from '../features/augmented-reality/mindarCompiler';
 
 export const CharacterDetailPage: React.FC = () => {
@@ -16,6 +17,7 @@ export const CharacterDetailPage: React.FC = () => {
 
   const [compilingTarget, setCompilingTarget] = useState(false);
   const [compileProgress, setCompileProgress] = useState(0);
+  const [studioOpen, setStudioOpen] = useState(false);
 
   const fetchCharacter = async () => {
     if (!characterId) return;
@@ -92,6 +94,10 @@ export const CharacterDetailPage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary" onClick={() => setStudioOpen(true)}>
+            <Sliders size={17} />
+            Estúdio de Recorte & Partes 2.5D
+          </button>
           <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
             <Printer size={17} />
             Imprimir Folha Alvo
@@ -121,12 +127,32 @@ export const CharacterDetailPage: React.FC = () => {
             renderMode={effectiveRenderMode}
             glbUrl={glbUrl}
             segmentedTextureUrl={segmentedTextureUrl}
+            articulatedParts={character.drawing.articulated_parts}
             paperReferenceUrl={paperReferenceUrl}
             morphologyProfile={character.morphology_profile}
             animations={enabledAnimations}
             selectedAnimation={selectedAnim}
             onAnimationChange={(code) => setSelectedAnim(code)}
           />
+
+          {character.active_model?.validation_report.visual_preservation?.recommend_2_5d_fallback &&
+            character.render_mode === '3d_glb' && (
+              <div className="alert-box alert-info" style={{ margin: 0 }}>
+                <strong>Aviso de Preservação Visual:</strong>{' '}
+                {character.active_model.validation_report.visual_preservation.explanation}{' '}
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ marginTop: '0.45rem' }}
+                  onClick={async () => {
+                    await apiClient.activate25DFallback(character.id);
+                    await fetchCharacter();
+                  }}
+                >
+                  <Layers size={14} /> Ativar Marionete 2.5D Articulada Fiel
+                </button>
+              </div>
+            )}
 
           <div>
             <div style={{ fontWeight: 700, fontSize: '0.9rem', marginBottom: '0.5rem' }}>
@@ -211,8 +237,23 @@ export const CharacterDetailPage: React.FC = () => {
 
             {!character.active_model && (
               <div style={{ marginTop: '0.85rem', fontSize: '0.84rem' }} className="muted">
-                Ainda sem arquivo <code>.glb</code> externo: exibindo em modo híbrido 2.5D preservando 100% do
-                desenho original. O administrador pode importar um <code>.glb</code> no{' '}
+                Exibindo <strong>Marionete 2.5D Articulada</strong> ({character.drawing.articulated_parts.length}{' '}
+                partes móveis) preservando 100% do desenho original. Você pode ajustar pivôs e perspectiva em{' '}
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen(true)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    color: '#2563eb',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Estúdio de Recorte & Partes 2.5D
+                </button>{' '}
+                ou importar um <code>.glb</code> no{' '}
                 <Link to="/admin" style={{ color: '#2563eb', fontWeight: 700 }}>
                   Painel Administrativo
                 </Link>
@@ -228,6 +269,14 @@ export const CharacterDetailPage: React.FC = () => {
         <h2>{character.name} — Folha Alvo Desenho Vivo AR</h2>
         <img src={paperReferenceUrl} alt={character.name} style={{ maxWidth: '100%' }} />
       </div>
+
+      {studioOpen && (
+        <SegmentationStudioModal
+          character={character}
+          onUpdated={fetchCharacter}
+          onClose={() => setStudioOpen(false)}
+        />
+      )}
     </div>
   );
 };

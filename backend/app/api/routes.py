@@ -43,6 +43,7 @@ from app.schemas.api_schemas import (
     CharacterOut,
     CharacterUpdateRequest,
     DrawingOut,
+    DrawingReprocessRequest,
     DrawingUploadResponse,
     LoginRequest,
     ProcessingJobOut,
@@ -56,6 +57,7 @@ from app.services.glb_validator import build_textured_card_glb, validate_and_ins
 from app.services.image_pipeline import validate_uploaded_image
 from app.services.serializers import (
     serialize_animation,
+    serialize_articulated_parts,
     serialize_character,
     serialize_drawing,
     serialize_job,
@@ -269,6 +271,94 @@ def get_drawing(drawing_id: str, db: Session = Depends(get_db)):
     drawing = db.get(Drawing, drawing_id)
     if drawing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Desenho não encontrado.")
+    return serialize_drawing(drawing)
+
+
+@router.post("/drawings/{drawing_id}/reprocess", response_model=DrawingOut)
+def reprocess_drawing_segmentation(
+    drawing_id: str,
+    payload: DrawingReprocessRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Fase 2 — Reprocessamento assistido:
+    Permite ajustar os 4 cantos de perspectiva da folha, a sensibilidade de remoção de fundo
+    e as caixas/pivôs semânticos das partes articuláveis do personagem (cabeça, tronco, braços,
+    pernas, asas, tentáculos, cauda, olhos ou estruturas customizadas).
+    """
+    drawing = db.get(Drawing, drawing_id)
+    if drawing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Desenho não encontrado.")
+
+    if payload.perspective_corners_norm is not None:
+        if len(payload.perspective_corners_norm) != 4 or any(
+            len(pt) != 2 for pt in payload.perspective_corners_norm
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="perspective_corners_norm deve conter exatamente 4 pontos [x, y] normalizados.",
+            )
+
+    character = drawing.characters[0] if drawing.characters else None
+    if payload.morphology_profile is not None:
+        if payload.morphology_profile not in VALID_MORPHOLOGIES:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Morfologia inválida.")
+        if character is not None:
+            character.morphology_profile = payload.morphology_profile
+            embedded = (
+                character.active_model.validation_report.get("embedded_animations", [])
+                if character.active_model and character.active_model.validation_report
+                else []
+            )
+            db.query(CharacterAnimation).filter(CharacterAnimation.character_id == character.id).delete()
+            for anim_def in resolve_animations_for_character(
+                character.morphology_profile, embedded_animations=embedded
+            ):
+                db.add(
+                    CharacterAnimation(
+                        character_id=character.id,
+                        model_id=character.active_model_id,
+                        code=anim_def["code"],
+                        label=anim_def["label"],
+                        source_type=anim_def["source_type"],
+                        clip_name=anim_def["clip_name"],
+                        compatible_morphologies=anim_def["compatible_morphologies"],
+                        duration_seconds=anim_def["duration_seconds"],
+                        is_enabled=anim_def["is_enabled"],
+                    )
+                )
+
+    job = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.drawing_id == drawing.id)
+        .order_by(ProcessingJob.created_at.desc())
+        .first()
+    )
+    if job is None:
+        job = ProcessingJob(
+            drawing_id=drawing.id,
+            character_id=character.id if character else None,
+            state=JobState.PROCESSING_IMAGE.value,
+            current_step_detail="Iniciando reprocessamento assistido da imagem...",
+            provider_name="manual_glb",
+            logs=[],
+        )
+        db.add(job)
+    db.commit()
+
+    custom_parts_raw = (
+        [p.model_dump() for p in payload.articulated_parts] if payload.articulated_parts else None
+    )
+
+    dispatch_task_safely(
+        process_drawing_image_task,
+        job.id,
+        payload.perspective_corners_norm,
+        custom_parts_raw,
+        payload.bg_sensitivity,
+    )
+    db.expire_all()
+    db.refresh(drawing)
     return serialize_drawing(drawing)
 
 
@@ -539,6 +629,32 @@ async def import_character_glb_model(
     return serialize_character(character)
 
 
+@router.post("/characters/{character_id}/activate-25d-fallback", response_model=CharacterOut)
+def activate_articulated_25d_fallback(
+    character_id: str,
+    db: Session = Depends(get_db),
+):
+    """
+    Fase 2 — Mecanismo de Fallback 2.5D Articulado:
+    Ativa a representação 2.5D com partes separadas e animação por transformações nos pivôs,
+    garantindo 100% de fidelidade à identidade visual do desenho original sem depender de GLB externo.
+    """
+    character = db.get(Character, character_id)
+    if character is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Personagem não encontrado.")
+
+    character.render_mode = RenderMode.FALLBACK_2_5D.value
+    character.visual_preservation_score = 1.0
+    next_state = JobState.READY.value if character.mindar_target_storage_key else JobState.GENERATING_TARGET.value
+    character.status = next_state
+    if character.drawing:
+        character.drawing.status = next_state
+
+    db.commit()
+    db.refresh(character)
+    return serialize_character(character)
+
+
 @router.post("/characters/{character_id}/generate-hybrid-glb", response_model=CharacterOut)
 def generate_preserved_hybrid_glb(
     character_id: str,
@@ -683,6 +799,7 @@ def get_character_ar_target(character_id: str, db: Session = Depends(get_db)):
         morphology_profile=character.morphology_profile,
         glb_url=glb_url,
         segmented_texture_url=storage.get_temporary_url(seg_key),
+        articulated_parts=serialize_articulated_parts(drawing),
         animations=enabled_anims,
         generated_at=character.mindar_target_generated_at,
     )
